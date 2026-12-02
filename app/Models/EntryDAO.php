@@ -652,23 +652,30 @@ class FreshRSS_EntryDAO extends Minz_ModelPdo {
 	 * @param int $id category ID
 	 * @param numeric-string $idMax fail safe article ID
 	 * @param int $priorityMin minimum feed priority to include
+	 * @param ?int $priorityMax maximum feed priority to exclude (null for no upper bound)
 	 * @return int|false affected rows
 	 */
 	public function markReadCat(int $id, string $idMax = '0', int $priorityMin = FreshRSS_Feed::PRIORITY_CATEGORY,
-		?FreshRSS_BooleanSearch $filters = null, int $state = 0, bool $is_read = true): int|false {
+		?int $priorityMax = null, ?FreshRSS_BooleanSearch $filters = null, int $state = 0, bool $is_read = true): int|false {
 		FreshRSS_UserDAO::touch();
 		if ($idMax == '0') {
 			$idMax = uTimeString();
 			Minz_Log::debug('Calling markReadCat(0) is deprecated!');
 		}
 
-		$sql = <<<'SQL'
-			UPDATE `_entry`
-			SET is_read = ?, `lastUserModified` = ?
-			WHERE is_read <> ? AND id <= ?
-			AND id_feed IN (SELECT f.id FROM `_feed` f WHERE f.category=? AND f.priority >= ? AND f.priority < ?)
-			SQL;
-		$values = [$is_read ? 1 : 0, time(), $is_read ? 1 : 0, $idMax, $id, $priorityMin, FreshRSS_Feed::PRIORITY_IMPORTANT];
+		$sql = 'UPDATE `_entry` SET is_read = ?, `lastUserModified` = ? WHERE is_read <> ? AND id <= ?';
+		$values = [$is_read ? 1 : 0, time(), $is_read ? 1 : 0, $idMax];
+		$sql .= ' AND id_feed IN (SELECT f.id FROM `_feed` f WHERE f.category=?';
+		$values[] = $id;
+		if ($priorityMin !== null) {
+			$sql .= ' AND f.priority >= ?';
+			$values[] = $priorityMin;
+		}
+		if ($priorityMax !== null) {
+			$sql .= ' AND f.priority < ?';
+			$values[] = $priorityMax;
+		}
+		$sql .= ')';
 
 		[$searchValues, $search] = $this->sqlListEntriesWhere(alias: '', state: $state, filters: $filters);
 
