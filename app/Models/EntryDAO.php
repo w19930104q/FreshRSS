@@ -262,6 +262,21 @@ class FreshRSS_EntryDAO extends Minz_ModelPdo {
 		}
 	}
 
+	/**
+	 * Remove entries from the temporary table for the given feed IDs.
+	 * This prevents stale entries from a previous failed commit cycle from
+	 * blocking new data (INSERT IGNORE would silently discard updated content).
+	 * @param list<int> $idFeeds
+	 */
+	public function cleanTempEntries(array $idFeeds): void {
+		if (empty($idFeeds)) {
+			return;
+		}
+		$placeholders = implode(',', array_fill(0, count($idFeeds), '?'));
+		$sql = 'DELETE FROM `_entrytmp` WHERE id_feed IN (' . $placeholders . ')';
+		$this->pdo->prepare($sql)?->execute($idFeeds);
+	}
+
 	public function commitNewEntries(): bool {
 		$sql = <<<'SQL'
 			SET @rank=(SELECT MAX(id) - COUNT(*) FROM `_entrytmp`);

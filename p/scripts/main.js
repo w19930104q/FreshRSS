@@ -245,17 +245,50 @@ async function send_mark_read_queue(queue, asRead, callback) {
 		if (!resp.ok) {
 			for (let i = queue.length - 1; i >= 0; i--) {
 				const div = document.getElementById('flux_' + queue[i]);
-				div.querySelectorAll('a.read > .icon').forEach(icon => {
-					icon.outerHTML = div.classList.contains('not_read') ? context.icons.unread : context.icons.read;
-				});
+				if (div) {
+					div.querySelectorAll('a.read > .icon').forEach(icon => {
+						icon.outerHTML = div.classList.contains('not_read') ? context.icons.unread : context.icons.read;
+					});
+				}
 				delete pending_entries['flux_' + queue[i]];
 			}
-			badAjax(resp.status == 403);
+			if (resp.status === 403) {
+				badAjax(true);
+			} else {
+				// Re-queue on transient server errors for retry
+				for (let i = queue.length - 1; i >= 0; i--) {
+					if (!mark_read_queue.includes(queue[i])) {
+						mark_read_queue.push(queue[i]);
+					}
+				}
+				if (send_mark_read_queue_timeout === 0) {
+					send_mark_read_queue_timeout = setTimeout(function () { send_mark_queue_tick(null); }, 5000);
+				}
+				badAjax(false);
+			}
 			return;
 		}
 		json = await resp.json();
 	} catch (e) {
-		console.error(e.message);
+		console.error('Mark read request failed:', e.message);
+		// Re-queue the entries that failed to send, so they are retried
+		for (let i = queue.length - 1; i >= 0; i--) {
+			const div = document.getElementById('flux_' + queue[i]);
+			if (div) {
+				div.querySelectorAll('a.read > .icon').forEach(icon => {
+					icon.outerHTML = div.classList.contains('not_read') ? context.icons.unread : context.icons.read;
+				});
+			}
+			delete pending_entries['flux_' + queue[i]];
+			// Re-queue for retry
+			if (!mark_read_queue.includes(queue[i])) {
+				mark_read_queue.push(queue[i]);
+			}
+		}
+		// Schedule a retry after a delay
+		if (send_mark_read_queue_timeout === 0) {
+			send_mark_read_queue_timeout = setTimeout(function () { send_mark_queue_tick(null); }, 5000);
+		}
 		badAjax();
 		return;
 	}
@@ -1880,6 +1913,29 @@ let feeds_processed = 0;
 let categories_processed = 0;
 let to_process = 0;
 
+function flushMarkReadQueueBeforeReload() {
+	if (mark_read_queue.length > 0) {
+		const queue = mark_read_queue.slice(0);
+		mark_read_queue = [];
+		if (send_mark_read_queue_timeout) {
+			clearTimeout(send_mark_read_queue_timeout);
+			send_mark_read_queue_timeout = 0;
+		}
+		// Send pending read markers via keepalive fetch before reload
+		try {
+			fetch('.?c=entry&a=read', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+				body: JSON.stringify({ ajax: true, _csrf: context.csrf, id: queue }),
+				keepalive: true
+			});
+		} catch (e) {
+			console.error('Failed to flush mark_read queue before reload:', e.message);
+		}
+	}
+	location.reload();
+}
+
 function refreshFeed(feeds, feeds_count) {
 	const feed = feeds.pop();
 	if (!feed) {
@@ -1897,14 +1953,30 @@ function refreshFeed(feeds, feeds_count) {
 			div.querySelector('.title').innerHTML = feed.title;
 		}
 		if (feeds_processed === feeds_count) {
-			// Empty request to commit new articles
+			// Commit new articles and check whether a full reload is needed
 			const req2 = new XMLHttpRequest();
 			req2.open('POST', './?c=feed&a=actualize&id=-1&ajax=1', true);
 			req2.onloadend = function (e) {
-				delayedFunction(function () {
-					feeds_processed = 0; // New articles were committed, allow exiting the page without confirmation.
-					location.reload();
-				});
+				feeds_processed = 0; // New articles were committed, allow exiting the page without confirmation.
+				if (this.status === 200) {
+					try {
+						const resp = JSON.parse(this.responseText);
+						if (resp.nbNewArticles && resp.nbNewArticles > 0) {
+							flushMarkReadQueueBeforeReload();
+							return;
+						}
+					} catch (ex) {
+						// Fallback: reload if response is not valid JSON
+						flushMarkReadQueueBeforeReload();
+						return;
+					}
+				}
+				// No new articles or request failed: close progress without reloading
+				const progress = document.getElementById('actualizeProgress');
+				if (progress) {
+					progress.remove();
+				}
+				context.ajax_loading = false;
 			};
 			req2.setRequestHeader('Content-Type', 'application/json; charset=utf-8');
 			req2.send(JSON.stringify({
@@ -1925,10 +1997,26 @@ function refreshFeed(feeds, feeds_count) {
 function refreshFeeds(json) {
 	feeds_processed = 0;
 	if (!json.feeds || json.feeds.length === 0) {
-		// Empty request to commit new articles
+		// Commit new articles and check whether a full reload is needed
 		const req2 = new XMLHttpRequest();
 		req2.open('POST', './?c=feed&a=actualize&id=-1&ajax=1', true);
 		req2.onloadend = function (e) {
+			if (this.status === 200) {
+				try {
+					const resp = JSON.parse(this.responseText);
+					if (resp.nbNewArticles && resp.nbNewArticles > 0) {
+						flushMarkReadQueueBeforeReload();
+						return;
+					}
+				} catch (ex) {
+					flushMarkReadQueueBeforeReload();
+					return;
+				}
+			}
+			const progress = document.getElementById('actualizeProgress');
+			if (progress) {
+				progress.remove();
+			}
 			context.ajax_loading = false;
 		};
 		req2.setRequestHeader('Content-Type', 'application/json; charset=utf-8');

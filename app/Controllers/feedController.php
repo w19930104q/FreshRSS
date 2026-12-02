@@ -504,6 +504,19 @@ class FreshRSS_feed_Controller extends FreshRSS_ActionController {
 			$feeds = [];
 		}
 
+		// Clean any stale entries from _entrytmp for feeds being processed.
+		// This ensures entries from a previous failed commit cycle do not
+		// block updated data (INSERT IGNORE would silently discard newer content).
+		$feedIds = [];
+		foreach ($feeds as $feed) {
+			if ($feed instanceof FreshRSS_Feed) {
+				$feedIds[] = $feed->id();
+			}
+		}
+		if (!empty($feedIds)) {
+			$entryDAO->cleanTempEntries($feedIds);
+		}
+
 		$firstFeed = null;
 		foreach ($feeds as $feed) {
 			if (!($feed instanceof FreshRSS_Feed)) {
@@ -984,13 +997,18 @@ class FreshRSS_feed_Controller extends FreshRSS_ActionController {
 		$noCommit = ($_POST['noCommit'] ?? 0) == 1;
 
 		if ($id === -1 && !$noCommit) {	//Special request only to commit & refresh DB cache
-			$nbUpdatedFeeds = 0;
-			$feed = null;
 			$nbNewArticles = FreshRSS_feed_Controller::commitNewEntries();
 			$feedDAO = FreshRSS_Factory::createFeedDao();
 			$feedDAO->updateCachedValues();
 			// The refreshed feeds are not known here: the web interface refreshed them in earlier requests without commit
 			Minz_ExtensionManager::callHook(Minz_HookType::FeedsAfterActualize, [], $nbNewArticles);
+			if (Minz_Request::paramBoolean('ajax')) {
+				header('Content-Type: application/json; charset=UTF-8');
+				echo json_encode(['nbNewArticles' => $nbNewArticles], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+				return $nbNewArticles;
+			}
+			$nbUpdatedFeeds = 0;
+			$feed = null;
 		} else {
 			if (!$noCommit) {
 				$databaseDAO = FreshRSS_Factory::createDatabaseDAO();
