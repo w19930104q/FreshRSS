@@ -191,13 +191,20 @@ class FreshRSS_importExport_Controller extends FreshRSS_ActionController {
 			if ($opml_file === false) {
 				continue;
 			}
-			$importService->importOpml($opml_file, trusted_source: true);
+			$importResult = $importService->importOpml($opml_file, trusted_source: true);
 			if (!$importService->lastStatus()) {
 				$ok = false;
 				if (FreshRSS_Context::$isCli) {
 					fwrite(STDERR, 'FreshRSS error during OPML import' . "\n");
 				} else {
 					Minz_Log::warning('Error during OPML import');
+				}
+			}
+			foreach ($importResult->errors as $error) {
+				if (FreshRSS_Context::$isCli) {
+					fwrite(STDERR, 'FreshRSS import detail: ' . $error . "\n");
+				} else {
+					Minz_Log::warning('Import detail: ' . $error);
 				}
 			}
 		}

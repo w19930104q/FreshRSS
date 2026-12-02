@@ -1,6 +1,14 @@
 <?php
 declare(strict_types=1);
 
+class FreshRSS_Import_Result {
+	/** @param string[] $errors */
+	public function __construct(
+		public array $errors = [],
+	) {
+	}
+}
+
 /**
  * Provide methods to import files.
  */
@@ -36,10 +44,11 @@ class FreshRSS_Import_Service {
 	 *        false by default, and for content fetched from a remote source (e.g. dynamic OPML categories), in which case
 	 *        security-relevant attributes (feed cURL parameters, nested dynamic categories) are ignored.
 	 */
-	public function importOpml(string $opml_file, ?FreshRSS_Category $forced_category = null, bool $dry_run = false, bool $trusted_source = false): void {
+	public function importOpml(string $opml_file, ?FreshRSS_Category $forced_category = null, bool $dry_run = false, bool $trusted_source = false): FreshRSS_Import_Result {
 		if (function_exists('set_time_limit')) {
 			@set_time_limit(300);
 		}
+		$result = new FreshRSS_Import_Result();
 		$this->lastStatus = true;
 		$opml_array = [];
 		try {
@@ -49,7 +58,8 @@ class FreshRSS_Import_Service {
 		} catch (\marienfressinaud\LibOpml\Exception $e) {
 			self::log($e->getMessage());
 			$this->lastStatus = false;
-			return;
+			$result->errors[] = $e->getMessage();
+			return $result;
 		}
 
 		$this->catDAO->checkDefault();
@@ -57,7 +67,8 @@ class FreshRSS_Import_Service {
 		if ($default_category === null) {
 			self::log('Cannot get the default category');
 			$this->lastStatus = false;
-			return;
+			$result->errors[] = 'Cannot get the default category';
+			return $result;
 		}
 
 		// Get the categories by names so we can use this array to retrieve
@@ -86,6 +97,21 @@ class FreshRSS_Import_Service {
 		// Process the OPML outlines to get a list of categories and a list of
 		// feeds elements indexed by their categories names.
 		[$categories_elements, $categories_to_feeds] = $this->loadFromOutlines($opml_array['body'], '');
+
+		// Track processed feed URLs within this import to avoid duplicate processing
+		// when the same feed URL appears in multiple categories in the OPML.
+		$processed_feed_urls = [];
+
+		// Collect feeds that already exist in the database (in any category)
+		// so we can skip them and keep them in their original category.
+		$existing_feed_urls = [];
+		foreach ($this->feedDAO->listFeeds() as $existing_feed) {
+			$existing_feed_urls[$existing_feed->url()] = true;
+		}
+
+		if (!$dry_run) {
+			$this->feedDAO->beginTransaction();
+		}
 
 		foreach ($categories_to_feeds as $category_name => $feeds_elements) {
 			$category_element = $categories_elements[$category_name] ?? null;
@@ -132,17 +158,43 @@ class FreshRSS_Import_Service {
 						_t('feedback.sub.feed.over_max', $limits['max_feeds'])
 					);
 					$this->lastStatus = false;
+					$result->errors[] = _t('feedback.sub.feed.over_max', $limits['max_feeds']);
 					break;
 				}
 
-				if ($this->createFeed($feed_element, $category, $dry_run, $trusted_source) !== null) {
-					// TODO what if the feed already exists in the database?
+				$feed_url = $feed_element['xmlUrl'] ?? '';
+				if ($feed_url !== '' && isset($processed_feed_urls[$feed_url])) {
+					// Same feed URL already processed in another category; skip duplicate
+					continue;
+				}
+				if ($feed_url !== '') {
+					$processed_feed_urls[$feed_url] = true;
+				}
+
+				if (!$dry_run && isset($existing_feed_urls[$feed_url])) {
+					// Feed already exists in another category; skip to keep it in its original category
+					continue;
+				}
+
+				$created_feed = $this->createFeed($feed_element, $category, $dry_run, $trusted_source);
+				if ($created_feed !== null) {
 					$nb_feeds++;
 				} else {
 					$this->lastStatus = false;
+					$result->errors[] = 'Cannot create feed: ' . ($feed_element['xmlUrl'] ?? 'unknown URL');
 				}
 			}
 		}
+
+		if (!$dry_run) {
+			if ($this->lastStatus) {
+				$this->feedDAO->commit();
+			} else {
+				$this->feedDAO->rollBack();
+			}
+		}
+
+		return $result;
 	}
 
 	/**

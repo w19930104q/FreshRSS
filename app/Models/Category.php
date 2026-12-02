@@ -245,12 +245,17 @@ class FreshRSS_Category extends Minz_Model {
 				$existingFeeds = [];
 				foreach ($this->feeds() as $existingFeed) {
 					$existingFeeds[$existingFeed->url()] = $existingFeed;
-					if (empty($dryRunFeeds[$existingFeed->url()])) {
+				}
+
+				// Collect changes first, then apply atomically
+				$feedsToMute = [];
+				$feedsToUnmute = [];
+				$feedsToAdd = [];
+
+				foreach ($existingFeeds as $existingUrl => $existingFeed) {
+					if (empty($dryRunFeeds[$existingUrl])) {
 						// The feed does not exist in the new dynamic OPML, so mute (disable) that feed
-						$existingFeed->_mute(true);
-						$ok &= ($feedDAO->updateFeed($existingFeed->id(), [
-							'ttl' => $existingFeed->ttl(true),
-						]) !== false);
+						$feedsToMute[] = $existingFeed;
 					}
 				}
 
@@ -264,22 +269,51 @@ class FreshRSS_Category extends Minz_Model {
 							$ok = false;
 							break;
 						}
-						$dryRunFeed->_category($this);
-						if ($feedDAO->addFeedObject($dryRunFeed) === false) {
-							$ok = false;
-						} else {
-							$nbFeeds++;
-						}
-						$existingFeeds[$dryRunFeed->url()] = $dryRunFeed;
+						$feedsToAdd[] = $dryRunFeed;
+						$nbFeeds++;
 					} else {
 						$existingFeed = $existingFeeds[$dryRunFeed->url()];
 						if ($existingFeed->mute()) {
 							// The feed already exists in the current category but was muted (disabled), so unmute (enable) again
-							$existingFeed->_mute(false);
-							$ok &= ($feedDAO->updateFeed($existingFeed->id(), [
-								'ttl' => $existingFeed->ttl(true),
-							]) !== false);
+							$feedsToUnmute[] = $existingFeed;
 						}
+					}
+				}
+
+				if ($ok) {
+					// Apply all changes in a transaction for atomicity
+					$feedDAO->beginTransaction();
+					try {
+						foreach ($feedsToMute as $feed) {
+							$feed->_mute(true);
+							if ($feedDAO->updateFeed($feed->id(), [
+								'ttl' => $feed->ttl(true),
+							]) === false) {
+								throw new \RuntimeException('Failed to mute feed ' . $feed->id());
+							}
+						}
+
+						foreach ($feedsToAdd as $feed) {
+							$feed->_category($this);
+							if ($feedDAO->addFeedObject($feed) === false) {
+								throw new \RuntimeException('Failed to add feed ' . $feed->url());
+							}
+						}
+
+						foreach ($feedsToUnmute as $feed) {
+							$feed->_mute(false);
+							if ($feedDAO->updateFeed($feed->id(), [
+								'ttl' => $feed->ttl(true),
+							]) === false) {
+								throw new \RuntimeException('Failed to unmute feed ' . $feed->id());
+							}
+						}
+
+						$feedDAO->commit();
+					} catch (\RuntimeException $e) {
+						Minz_Log::warning('Error applying dynamic OPML changes for category ' . $this->id() . ': ' . $e->getMessage());
+						$feedDAO->rollBack();
+						$ok = false;
 					}
 				}
 			} else {
