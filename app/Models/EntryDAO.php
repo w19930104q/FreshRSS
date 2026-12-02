@@ -1847,12 +1847,12 @@ class FreshRSS_EntryDAO extends Minz_ModelPdo {
 	 * @throws FreshRSS_EntriesGetter_Exception
 	 */
 	public function listIdsWhere(string $type = 'a', int $id = 0, int $state = FreshRSS_Entry::STATE_ALL, ?FreshRSS_BooleanSearch $filters = null,
-		string $id_min = '0', string $id_max = '0', string $order = 'DESC',
+		string $id_min = '0', string $id_max = '0', string $sort = 'id', string $order = 'DESC',
 		string $continuation_id = '0', array $continuation_values = [], int $limit = 1, int $offset = 0,
 		string $secondary_sort = 'id', string $secondary_sort_order = 'DESC'): ?array {
-		[$values, $sql] = $this->sqlListWhere($type, $id, $state, $filters, id_min: $id_min, id_max: $id_max, order: $order,
-			continuation_id: $continuation_id, continuation_values: $continuation_values, limit: $limit, offset: $offset,
-			secondary_sort: $secondary_sort, secondary_sort_order: $secondary_sort_order);
+		[$values, $sql] = $this->sqlListWhere($type, $id, $state, $filters, id_min: $id_min, id_max: $id_max, sort: $sort,
+			order: $order, continuation_id: $continuation_id, continuation_values: $continuation_values,
+			limit: $limit, offset: $offset, secondary_sort: $secondary_sort, secondary_sort_order: $secondary_sort_order);
 		$stm = $this->pdo->prepare($sql);
 		if ($stm !== false && $stm->execute($values)) {
 			/** @var list<int|numeric-string> $res */

@@ -724,6 +724,7 @@ final class GReaderAPI {
 
 		$entryDAO = FreshRSS_Factory::createEntryDao();
 		$entries = $entryDAO->listWhere($type, $include_target, $state, $searches,
+			sort: FreshRSS_Context::userConf()->sort,
 			order: $order === 'o' ? 'ASC' : 'DESC',
 			continuation_id: $continuation,
 			limit: $count);
@@ -823,6 +824,7 @@ TXT;
 
 		$entryDAO = FreshRSS_Factory::createEntryDao();
 		$ids = $entryDAO->listIdsWhere($type, $id, $state, $searches,
+			sort: FreshRSS_Context::userConf()->sort,
 			order: $order === 'o' ? 'ASC' : 'DESC',
 			continuation_id: $continuation,
 			limit: $count);
@@ -1180,7 +1182,11 @@ TXT;
 					//n=[integer] : The maximum number of results to return.
 					$count = is_numeric($_GET['n'] ?? null) ? (int)$_GET['n'] : 20;
 					//r=[d|n|o] : Sort order of item results. d or n gives items in descending date order, o in ascending order.
-					$order = is_string($_GET['r'] ?? null) ? $_GET['r'] : 'd';
+					if (is_string($_GET['r'] ?? null)) {
+						$order = $_GET['r'];
+					} else {
+						$order = (FreshRSS_Context::userConf()->sort_order === 'ASC') ? 'o' : 'd';
+					}
 					/**
 					 * ot=[unix timestamp] : The time from which you want to retrieve items.
 					 * Only items that have been crawled by Google Reader after this time will be returned.
