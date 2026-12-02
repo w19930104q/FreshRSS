@@ -54,17 +54,6 @@ if (!FreshRSS_Context::hasUserConf() || !FreshRSS_Context::userConf()->enabled) 
 	usleep(rand(20, 200));
 }
 
-require LIB_PATH . '/http-conditional.php';
-$dateLastModification = max(
-	FreshRSS_UserDAO::ctime($user),
-	FreshRSS_UserDAO::mtime($user),
-	@filemtime(DATA_PATH . '/config.php') ?: 0
-);
-// TODO: Consider taking advantage of $feedMode, only for monotonous queries {all, categories, feeds} and not dynamic ones {read/unread, favourites, user labels}
-if (!file_exists(DATA_PATH . '/no-cache.txt') && httpConditional($dateLastModification ?: time(), 0, 0, false, PHP_COMPRESSION, false)) {
-	exit();	//No need to send anything
-}
-
 Minz_Translate::init(FreshRSS_Context::userConf()->language);
 Minz_ExtensionManager::init();
 Minz_ExtensionManager::enableByList(FreshRSS_Context::userConf()->extensions_enabled, 'user');
@@ -120,6 +109,19 @@ if ($query === null || $userSearch === null) {
 	header('HTTP/1.1 404 Not Found');
 	header('Content-Type: text/plain; charset=UTF-8');
 	die('User query not found!');
+}
+
+// Perform conditional HTTP cache check only after token validation,
+// so revoked tokens always result in 404 regardless of cache headers.
+require LIB_PATH . '/http-conditional.php';
+$dateLastModification = max(
+	FreshRSS_UserDAO::ctime($user),
+	FreshRSS_UserDAO::mtime($user),
+	@filemtime(DATA_PATH . '/config.php') ?: 0
+);
+// TODO: Consider taking advantage of $feedMode, only for monotonous queries {all, categories, feeds} and not dynamic ones {read/unread, favourites, user labels}
+if (!file_exists(DATA_PATH . '/no-cache.txt') && httpConditional($dateLastModification ?: time(), 0, 0, false, PHP_COMPRESSION, false)) {
+	exit();	//No need to send anything
 }
 
 $view = new FreshRSS_View();
@@ -204,7 +206,7 @@ FreshRSS_Context::systemConf()->allow_anonymous = true;
 header('Access-Control-Allow-Methods: GET');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Max-Age: 600');
-header('Cache-Control: public, max-age=60');
+header('Cache-Control: no-cache, must-revalidate, max-age=0');
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
 	header('HTTP/1.1 204 No Content');
 	exit();
